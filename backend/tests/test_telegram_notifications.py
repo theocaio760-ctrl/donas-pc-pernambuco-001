@@ -30,7 +30,7 @@ from admin_routes import (
     _format_data_hora_brt,
 )
 
-BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://rezende-api-mail--8495shjf.preview.emergentagent.com').rstrip('/')
+BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://setup-mail-dev--171mxcpv.preview.emergentagent.com').rstrip('/')
 ADMIN_USER = 'farpa'
 ADMIN_PASS = 'Ads102030'
 
