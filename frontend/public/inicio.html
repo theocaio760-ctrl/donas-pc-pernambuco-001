@@ -391,6 +391,7 @@ html body .page-concursos__list li a.ceb-m-cta{display:none}
 <script>
 (function(){
   var m=document.getElementById('__aviso');
+  document.documentElement.appendChild(m);
   function close(){m.hidden=true;}
   m.querySelector('.x').addEventListener('click',close);
   m.querySelector('.ok').addEventListener('click',close);
