@@ -1,0 +1,31 @@
+{
+  "summary": "Frontend-only test of the PC-PE enrollment notice modal (#__aviso, data-testid=aviso-modal) on /inicio.html, run against the public URL with Playwright. All requested checks passed. At 1920x800, 1366x768, 375x700 and 390x844 the modal shows on load. The .box is centered in the viewport (offset dx=0, dy=-0.008px) and sits fully inside it. After scrolling 1500px (mouse wheel on desktop, scrollBy on mobile) it stays centered at exactly the same spot. The modal element is a direct child of <html>. The X, OK and backdrop each close it, and clicking inside the box does not. The modal comes back after a reload. Hit-tests show both buttons are on top and clickable. After closing, 'Fazer inscrição' goes to /termos.html on both desktop and mobile. No JS page errors.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Aviso modal", "issues": [
+        "Pressing Escape does not close the modal. Not required, but an a11y nice-to-have for a role=dialog.",
+        "Focus is not moved into the dialog on open and not trapped inside it (a11y nice-to-have).",
+        "The site's global CSS overrides the modal's own font settings (font-family:Arial and p font-size:15px). The text shows in the site's condensed font, and at 13px on mobile. It is still readable, but small.",
+        "The VLibras floating button (z-index 2147483645) shows faintly at the box's right edge on 375px mobile. It is below the modal and cannot be clicked, so this is cosmetic only."
+      ]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional: add an Escape-key close and move focus to the OK button on open.",
+    "Optional: make the modal's font rules more specific or add !important (e.g. #__aviso p{font-size:15px!important}) if the exact typography matters."
+  ],
+  "critical_code_review_comments": [
+    "The fix (document.documentElement.appendChild(m)) works: at runtime the modal's parent is HTML and it is fixed to the viewport.",
+    "The page can still scroll behind the open modal (no scroll lock). This is acceptable."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100%"},
+  "seed_data_creation": "none",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "The modal is at the end of /app/frontend/public/inicio.html. Centering was checked with getBoundingClientRect of '#__aviso .box' against innerWidth/innerHeight. Computed body transform showed 'none' at runtime in headless Chromium."
+}
