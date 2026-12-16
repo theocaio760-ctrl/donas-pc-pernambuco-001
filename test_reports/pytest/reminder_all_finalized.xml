@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="4" time="41.361" timestamp="2026-12-16T17:21:24.745493+00:00" hostname="agent-env-00bfd969-1c38-4585-a9b4-77505c8817d2"><testcase classname="tests.test_reminder_all_finalized.TestSendRemindersAll" name="test_auth_required" time="0.548" /><testcase classname="tests.test_reminder_all_finalized.TestSendRemindersAll" name="test_enqueue_everyone_finalized" time="0.499" /><testcase classname="tests.test_reminder_all_finalized.TestSendRemindersAll" name="test_second_post_no_duplicates" time="0.127" /><testcase classname="tests.test_reminder_all_finalized.TestSendRemindersAll" name="test_paid_processed_not_skipped" time="40.034"><failure message="AssertionError: {'id': 'd71fcd0b-7a36-4273-b5cc-9c83528bb4e7', 'inscricao_id': '7e19f38b-24ad-49ed-b303-2cf618d70f46', 'status': 'pending', 'attempts': 0, ...}&#10;assert 'pending' in ('sent', 'failed')">self = &lt;test_reminder_all_finalized.TestSendRemindersAll object at 0xff540d15b7d0&gt;
+
+    def test_paid_processed_not_skipped(self):
+        # paid is oldest -&gt; picked first by worker (polls every 5s); then remove the rest so no more emails go out
+        end = time.time() + 40
+        item = None
+        while time.time() &lt; end:
+            item = db.reminder_queue.find_one({'inscricao_id': S['paid']}, {'_id': 0})
+            if item['status'] not in ('pending', 'processing'):
+                break
+            time.sleep(1)
+        db.reminder_queue.delete_many({'inscricao_id': {'$in': SEEDED}, 'status': 'pending'})
+        print('paid item', item)
+&gt;       assert item['status'] in ('sent', 'failed'), item
+E       AssertionError: {'id': 'd71fcd0b-7a36-4273-b5cc-9c83528bb4e7', 'inscricao_id': '7e19f38b-24ad-49ed-b303-2cf618d70f46', 'status': 'pending', 'attempts': 0, ...}
+E       assert 'pending' in ('sent', 'failed')
+
+tests/test_reminder_all_finalized.py:89: AssertionError</failure></testcase></testsuite></testsuites>
