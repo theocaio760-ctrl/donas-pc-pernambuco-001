@@ -22,7 +22,7 @@ app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
 # Admin/tracking routes
-from admin_routes import admin_router, set_db, seed_admin, seed_pix_config, auto_reminder_loop
+from admin_routes import admin_router, set_db, seed_admin, seed_pix_config, auto_reminder_loop, reminder_queue_worker
 import emailer
 set_db(db)
 emailer.set_db(db)
@@ -102,6 +102,7 @@ app.include_router(admin_router)
 async def on_startup():
     await seed_admin()
     asyncio.create_task(auto_reminder_loop())
+    asyncio.create_task(reminder_queue_worker())
     # PIX config seeding disabled: chave PIX deve ser cadastrada manualmente
     # pelo painel admin (Configurações). Se precisar re-habilitar seed, descomente:
     # await seed_pix_config()

@@ -480,7 +480,7 @@ async def _send_inscricao_email(insc: Dict[str, Any]):
 
 APP_URL = (os.environ.get('APP_URL') or '').strip().rstrip('/')
 REMINDER_COOLDOWN_MIN = 60
-EMAIL_SEND_GAP_SEC = 70
+EMAIL_SEND_GAP_SEC = int(os.environ.get('EMAIL_SEND_GAP_SEC') or 70)
 PAID_STATUSES = ('pago', 'confirmado', 'aprovado', 'pagamento confirmado')
 
 
@@ -613,12 +613,15 @@ async def send_single_reminder(data: SingleReminderIn, user=Depends(require_admi
 
 @admin_router.post('/admin/inscriptions/send-reminders')
 async def send_payment_reminders(user=Depends(require_admin)):
-    """Envia lembrete de pagamento pendente às inscrições não pagas (e-mail do cadastro, 1x/hora por inscrição)."""
+    """Enfileira (no MongoDB) o lembrete de pagamento para todas as inscrições pendentes; o worker envia aos poucos."""
     now = datetime.now(timezone.utc)
     cooldown = now - timedelta(minutes=REMINDER_COOLDOWN_MIN)
-    stats = {'total': 0, 'queued': 0, 'skipped_no_email': 0, 'skipped_paid': 0, 'skipped_recent': 0}
-    targets = []
-    async for doc in _db.inscricoes.find({'finalized': True}, {'_id': 0, 'senha_hash': 0}):
+    stats = {'total': 0, 'queued': 0, 'skipped_no_email': 0, 'skipped_paid': 0, 'skipped_recent': 0, 'skipped_already_queued': 0}
+    already = {q['inscricao_id'] async for q in _db.reminder_queue.find(
+        {'status': {'$in': ['pending', 'processing']}}, {'inscricao_id': 1})}
+    sent_by = user.get('sub') if isinstance(user, dict) else None
+    items = []
+    async for doc in _db.inscricoes.find({'finalized': True}, {'_id': 0, 'senha_hash': 0}).sort('created_at', 1):
         stats['total'] += 1
         if str(doc.get('pix_status') or '').strip().lower() in PAID_STATUSES:
             stats['skipped_paid'] += 1
@@ -627,6 +630,9 @@ async def send_payment_reminders(user=Depends(require_admin)):
         if not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', to):
             stats['skipped_no_email'] += 1
             continue
+        if doc.get('id') in already:
+            stats['skipped_already_queued'] += 1
+            continue
         last = doc.get('last_reminder_at')
         if isinstance(last, datetime):
             if last.tzinfo is None:
@@ -634,52 +640,82 @@ async def send_payment_reminders(user=Depends(require_admin)):
             if last > cooldown:
                 stats['skipped_recent'] += 1
                 continue
-        targets.append((doc, to))
-
-    async def _one(doc, to):
-        log = {'id': str(uuid.uuid4()), 'inscricao_id': doc.get('id'), 'cpf': doc.get('cpf'),
-               'nome': doc.get('nome'), 'email': to, 'sent_by': sent_by, 'created_at': datetime.now(timezone.utc)}
-        err = None
-        for attempt in range(10):
-            try:
-                email_id = await send_email(
-                    to=[to], subject=f'Lembrete: pagamento pendente - {EMAIL_FROM_NAME}',
-                    html=_build_reminder_html(await _with_localidade(doc)),
-                )
-                log.update({'status': 'sent', 'email_id': email_id})
-                await _db.inscricoes.update_one(
-                    {'id': doc.get('id')},
-                    {'$set': {'last_reminder_at': log['created_at']}, '$inc': {'reminders_count': 1}},
-                )
-                await insert_event('email_lembrete', f"Lembrete de pagamento enviado - {doc.get('nome') or 'Candidato'}",
-                                   {'nome': doc.get('nome'), 'cpf': doc.get('cpf'), 'email': to})
-                err = None
-                break
-            except Exception as e:
-                err = e
-                if getattr(e, 'status_code', None) == 429 and attempt < 9:
-                    await asyncio.sleep(60)
-                    continue
-                break
-        if err is not None:
-            logger.warning(f'Falha ao enviar lembrete: {err}')
-            log.update({'status': 'failed', 'error': str(getattr(err, 'detail', err))[:200]})
-            await insert_event('email_falha', f"Falha ao enviar lembrete - {doc.get('nome') or 'Candidato'}",
-                               {'nome': doc.get('nome'), 'cpf': doc.get('cpf'), 'email': to})
-        await _db.reminder_logs.insert_one(log)
-
-    async def _run():
-        for doc, to in targets:
-            await _one(doc, to)
-            await asyncio.sleep(EMAIL_SEND_GAP_SEC)
-
-    sent_by = user.get('sub') if isinstance(user, dict) else None
-    if targets:
-        task = asyncio.create_task(_run())
-        _email_tasks.add(task)
-        task.add_done_callback(_email_tasks.discard)
-    stats['queued'] = len(targets)
+        items.append({'id': str(uuid.uuid4()), 'inscricao_id': doc.get('id'), 'status': 'pending', 'attempts': 0,
+                      'next_attempt_at': now, 'sent_by': sent_by, 'created_at': now})
+    if items:
+        await _db.reminder_queue.insert_many(items)
+    stats['queued'] = len(items)
     return {'ok': True, **stats}
+
+
+async def _process_reminder(item: Dict[str, Any]):
+    """Envia um item da fila; nunca levanta exceção."""
+    now = datetime.now(timezone.utc)
+    qid = item['id']
+    doc = await _db.inscricoes.find_one({'id': item.get('inscricao_id')}, {'_id': 0, 'senha_hash': 0})
+    to = ((doc or {}).get('email') or '').strip()
+    if not doc or str(doc.get('pix_status') or '').strip().lower() in PAID_STATUSES or not to:
+        await _db.reminder_queue.update_one({'id': qid}, {'$set': {'status': 'skipped', 'finished_at': now}})
+        return
+    log = {'id': str(uuid.uuid4()), 'inscricao_id': doc.get('id'), 'cpf': doc.get('cpf'),
+           'nome': doc.get('nome'), 'email': to, 'sent_by': item.get('sent_by'), 'created_at': now}
+    try:
+        email_id = await send_email(
+            to=[to], subject=f'Lembrete: pagamento pendente - {EMAIL_FROM_NAME}',
+            html=_build_reminder_html(await _with_localidade(doc)),
+        )
+    except Exception as e:
+        attempts = int(item.get('attempts') or 0) + 1
+        if getattr(e, 'status_code', None) == 429 and attempts < 10:
+            await _db.reminder_queue.update_one({'id': qid}, {'$set': {
+                'status': 'pending', 'attempts': attempts, 'next_attempt_at': now + timedelta(seconds=60)}})
+            return
+        logger.warning(f'Falha ao enviar lembrete: {e}')
+        log.update({'status': 'failed', 'error': str(getattr(e, 'detail', e))[:200]})
+        await _db.reminder_queue.update_one({'id': qid}, {'$set': {'status': 'failed', 'attempts': attempts, 'finished_at': now}})
+        await _db.reminder_logs.insert_one(log)
+        await insert_event('email_falha', f"Falha ao enviar lembrete - {doc.get('nome') or 'Candidato'}",
+                           {'nome': doc.get('nome'), 'cpf': doc.get('cpf'), 'email': to})
+        return
+    log.update({'status': 'sent', 'email_id': email_id})
+    await _db.reminder_queue.update_one({'id': qid}, {'$set': {'status': 'sent', 'finished_at': now}})
+    await _db.inscricoes.update_one({'id': doc.get('id')},
+                                    {'$set': {'last_reminder_at': now}, '$inc': {'reminders_count': 1}})
+    await _db.reminder_logs.insert_one(log)
+    await insert_event('email_lembrete', f"Lembrete de pagamento enviado - {doc.get('nome') or 'Candidato'}",
+                       {'nome': doc.get('nome'), 'cpf': doc.get('cpf'), 'email': to})
+
+
+async def reminder_queue_worker():
+    """Worker persistente: consome a fila reminder_queue, 1 e-mail a cada EMAIL_SEND_GAP_SEC; sobrevive a reinícios."""
+    try:
+        await _db.reminder_queue.update_many({'status': 'processing'}, {'$set': {'status': 'pending'}})
+    except Exception as e:
+        logger.warning(f'reminder_queue_worker (init): {e}')
+    while True:
+        try:
+            item = await _db.reminder_queue.find_one_and_update(
+                {'status': 'pending', 'next_attempt_at': {'$lte': datetime.now(timezone.utc)}},
+                {'$set': {'status': 'processing', 'started_at': datetime.now(timezone.utc)}},
+                sort=[('created_at', 1)], projection={'_id': 0})
+            if not item:
+                await asyncio.sleep(5)
+                continue
+            await _process_reminder(item)
+            await asyncio.sleep(EMAIL_SEND_GAP_SEC)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f'reminder_queue_worker: {e}')
+            await asyncio.sleep(10)
+
+
+@admin_router.get('/admin/inscriptions/reminder-queue')
+async def reminder_queue_status(user=Depends(require_admin)):
+    out = {}
+    for st in ('pending', 'processing', 'sent', 'failed', 'skipped'):
+        out[st] = await _db.reminder_queue.count_documents({'status': st})
+    return out
 
 
 class EmailSettingsIn(BaseModel):
