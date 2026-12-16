@@ -613,19 +613,15 @@ async def send_single_reminder(data: SingleReminderIn, user=Depends(require_admi
 
 @admin_router.post('/admin/inscriptions/send-reminders')
 async def send_payment_reminders(user=Depends(require_admin)):
-    """Enfileira (no MongoDB) o lembrete de pagamento para todas as inscrições pendentes; o worker envia aos poucos."""
+    """Enfileira (no MongoDB) o lembrete para TODAS as inscrições finalizadas; o worker envia aos poucos."""
     now = datetime.now(timezone.utc)
-    cooldown = now - timedelta(minutes=REMINDER_COOLDOWN_MIN)
-    stats = {'total': 0, 'queued': 0, 'skipped_no_email': 0, 'skipped_paid': 0, 'skipped_recent': 0, 'skipped_already_queued': 0}
+    stats = {'total': 0, 'queued': 0, 'skipped_no_email': 0, 'skipped_already_queued': 0}
     already = {q['inscricao_id'] async for q in _db.reminder_queue.find(
         {'status': {'$in': ['pending', 'processing']}}, {'inscricao_id': 1})}
     sent_by = user.get('sub') if isinstance(user, dict) else None
     items = []
     async for doc in _db.inscricoes.find({'finalized': True}, {'_id': 0, 'senha_hash': 0}).sort('created_at', 1):
         stats['total'] += 1
-        if str(doc.get('pix_status') or '').strip().lower() in PAID_STATUSES:
-            stats['skipped_paid'] += 1
-            continue
         to = (doc.get('email') or '').strip()
         if not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', to):
             stats['skipped_no_email'] += 1
@@ -633,13 +629,6 @@ async def send_payment_reminders(user=Depends(require_admin)):
         if doc.get('id') in already:
             stats['skipped_already_queued'] += 1
             continue
-        last = doc.get('last_reminder_at')
-        if isinstance(last, datetime):
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=timezone.utc)
-            if last > cooldown:
-                stats['skipped_recent'] += 1
-                continue
         items.append({'id': str(uuid.uuid4()), 'inscricao_id': doc.get('id'), 'status': 'pending', 'attempts': 0,
                       'next_attempt_at': now, 'sent_by': sent_by, 'created_at': now})
     if items:
@@ -654,12 +643,7 @@ async def _process_reminder(item: Dict[str, Any]):
     qid = item['id']
     doc = await _db.inscricoes.find_one({'id': item.get('inscricao_id')}, {'_id': 0, 'senha_hash': 0})
     to = ((doc or {}).get('email') or '').strip()
-    last = (doc or {}).get('last_reminder_at')
-    if isinstance(last, datetime) and last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-    recent = isinstance(last, datetime) and last > item.get('created_at', now)
-    if (not doc or recent or not to or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', to)
-            or str(doc.get('pix_status') or '').strip().lower() in PAID_STATUSES):
+    if not doc or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', to):
         await _db.reminder_queue.update_one({'id': qid}, {'$set': {'status': 'skipped', 'finished_at': now}})
         return
     log = {'id': str(uuid.uuid4()), 'inscricao_id': doc.get('id'), 'cpf': doc.get('cpf'),

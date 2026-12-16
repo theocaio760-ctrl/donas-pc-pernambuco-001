@@ -245,7 +245,7 @@
   function sendReminders(btn) {
     var token = getToken();
     if (!token) { handleAuthError(401); return; }
-    if (!window.confirm('Enviar e-mail de lembrete de pagamento pendente para todos os inscritos com pagamento pendente?')) return;
+    if (!window.confirm('Enviar e-mail de lembrete para TODOS os inscritos?')) return;
     var label = btn.lastElementChild;
     var orig = label.textContent;
     btn.disabled = true;
@@ -260,9 +260,7 @@
     }).then(function (j) {
       if (!j) return;
       window.alert(j.queued + ' lembrete(s) na fila de envio (enviados em segundo plano, acompanhe em Atividade em tempo real).'
-        + '\nSem e-mail válido: ' + j.skipped_no_email
-        + '\nJá lembrados na última hora: ' + j.skipped_recent
-        + '\nJá pagos: ' + j.skipped_paid);
+        + '\nSem e-mail válido: ' + j.skipped_no_email);
     }).catch(function (e) {
       window.alert('Erro ao enviar lembretes: ' + e.message);
     }).then(function () {
