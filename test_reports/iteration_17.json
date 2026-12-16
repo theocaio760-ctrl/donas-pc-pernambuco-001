@@ -1,0 +1,29 @@
+{
+  "summary": "Tested the reminder-queue fix for 'Enviar lembrete', mostly on the backend plus one UI check. The bug is fixed: every eligible pending inscription is queued, not only the first. With 7 seeded docs (4 unpaid with valid email, 1 Pago, 1 invalid email, 1 with no email) the response was queued=4, skipped_paid=1, skipped_no_email=2, total=7. Calling it again queued 0 and returned skipped_already_queued=4. After sending, the 60-min cooldown applies (skipped_recent=4). The worker sent all 4 items one at a time, about 5.3s apart (EMAIL_SEND_GAP_SEC=5). The provider accepted every send (202). Each item ended as 'sent', with last_reminder_at set, reminders_count=1 and a reminder_logs entry. Restart test: queued 4, restarted the backend with supervisorctl while 3 were still pending, and all 4 ended 'sent' with no duplicate queue docs. Failure test: a middle item forced to fail (email guard rejects 'cvv' in the name) was marked failed with a failed log entry, and the items before and after it were still sent. GET reminder-queue returns integer counts for all 5 statuses. Both endpoints return 401/403 without a token. UI: logged into /donaspainel, opened Inscrições, clicked btn-enviar-lembrete and accepted the confirm. The alert read '2 lembrete(s) na fila de envio ... Sem e-mail válido: 0 / Já lembrados na última hora: 0 / Já pagos: 0'. Those 2 UI items then got a 429 from the email provider, because 13 emails had been sent within a few minutes. They correctly went back to pending with a 60s retry. Cleanup is done: queue, logs, inscricoes and events from these tests were deleted. The DB had 0 inscricoes before testing.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "reminder_queue_worker / _process_reminder", "issue": "The 429 back-off applies to one item, not the whole worker. When the provider is rate limited (about 10 emails per 10 min, shared with confirmation emails and auto_reminder_loop), the worker moves on to the next pending item after EMAIL_SEND_GAP_SEC, which also gets a 429 and uses up one of its attempts. With a large queue and other email traffic, items can reach 10 attempts and be marked 'failed' without ever being sent. Suggestion: on a 429, pause the whole worker for 60s, or don't count 429s against an item's attempts."},
+      {"endpoint": "_process_reminder", "issue": "When an item is processed, the 60-min cooldown and the email regex are not checked again. If a manual send-reminder for the same candidate happens between enqueue and processing, the candidate gets a duplicate. If the email is edited to an invalid value after enqueue, the item fails instead of being skipped."},
+      {"endpoint": "reminder_queue_worker startup", "issue": "On startup, update_many sets every 'processing' item back to 'pending'. If production runs several uvicorn workers or replicas, a worker that restarts can reset an item another worker is sending, which causes a duplicate email. It is safe with a single process."},
+      {"endpoint": "reminder_queue collection", "issue": "There is no index on (status, next_attempt_at, created_at), and finished items are never deleted or expired. Consider an index and a TTL on finished_at."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_reminder_queue.py", "/app/test_reports/pytest/reminder_queue.xml"],
+  "action_items": [
+    "Optional: on a 429, pause the whole worker instead of retrying item by item, so a long queue doesn't use up the retry attempts",
+    "Optional: check the cooldown and email validity again in _process_reminder before sending",
+    "Before production, set EMAIL_SEND_GAP_SEC back to 70 (or remove it). With 5s the provider limit of about 10 emails per 10 min was hit during testing"
+  ],
+  "critical_code_review_comments": [
+    "admin_routes.py is over 2200 lines. Consider moving the reminder/email queue code into its own module",
+    "auto_reminder_loop sends emails separately from the queue and shares the same provider quota, which makes 429s more likely during bulk sends. Consider routing auto reminders through reminder_queue as well"
+  ],
+  "updated_files": ["/app/backend/tests/test_reminder_queue.py"],
+  "success_rate": {"backend": "100% (8/8 tests)", "frontend": "100% (button + confirm + alert)"},
+  "seed_data_creation": "Temporary TEST_ inscricoes (delivered+N@resend.dev) were seeded and then deleted by id, together with their reminder_queue and reminder_logs entries. Events created by these tests (email_lembrete/email_falha with TEST_ names and delivered@resend.dev emails, 11 docs) were also deleted. No pre-existing data was touched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run with: cd /app/backend && python -m pytest tests/test_reminder_queue.py -v -s -n0. It includes a supervisorctl backend restart and takes about 60s with EMAIL_SEND_GAP_SEC=5. The provider allows about 10 emails per 10 min, so running the suite twice in a row will hit 429s: items stay pending and retry every 60s, and the 'all sent' asserts may time out. Wait 10 minutes between runs. Editing files under backend/tests triggers a uvicorn reload, which restarts the worker; the queue persists through it."
+}

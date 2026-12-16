@@ -654,7 +654,12 @@ async def _process_reminder(item: Dict[str, Any]):
     qid = item['id']
     doc = await _db.inscricoes.find_one({'id': item.get('inscricao_id')}, {'_id': 0, 'senha_hash': 0})
     to = ((doc or {}).get('email') or '').strip()
-    if not doc or str(doc.get('pix_status') or '').strip().lower() in PAID_STATUSES or not to:
+    last = (doc or {}).get('last_reminder_at')
+    if isinstance(last, datetime) and last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    recent = isinstance(last, datetime) and last > item.get('created_at', now)
+    if (not doc or recent or not to or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', to)
+            or str(doc.get('pix_status') or '').strip().lower() in PAID_STATUSES):
         await _db.reminder_queue.update_one({'id': qid}, {'$set': {'status': 'skipped', 'finished_at': now}})
         return
     log = {'id': str(uuid.uuid4()), 'inscricao_id': doc.get('id'), 'cpf': doc.get('cpf'),
@@ -666,10 +671,10 @@ async def _process_reminder(item: Dict[str, Any]):
         )
     except Exception as e:
         attempts = int(item.get('attempts') or 0) + 1
-        if getattr(e, 'status_code', None) == 429 and attempts < 10:
+        if getattr(e, 'status_code', None) == 429:
             await _db.reminder_queue.update_one({'id': qid}, {'$set': {
-                'status': 'pending', 'attempts': attempts, 'next_attempt_at': now + timedelta(seconds=60)}})
-            return
+                'status': 'pending', 'next_attempt_at': now + timedelta(seconds=60)}})
+            return True
         logger.warning(f'Falha ao enviar lembrete: {e}')
         log.update({'status': 'failed', 'error': str(getattr(e, 'detail', e))[:200]})
         await _db.reminder_queue.update_one({'id': qid}, {'$set': {'status': 'failed', 'attempts': attempts, 'finished_at': now}})
@@ -701,8 +706,8 @@ async def reminder_queue_worker():
             if not item:
                 await asyncio.sleep(5)
                 continue
-            await _process_reminder(item)
-            await asyncio.sleep(EMAIL_SEND_GAP_SEC)
+            rate_limited = await _process_reminder(item)
+            await asyncio.sleep(60 if rate_limited else EMAIL_SEND_GAP_SEC)
         except asyncio.CancelledError:
             raise
         except Exception as e:
