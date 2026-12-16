@@ -371,4 +371,30 @@ html body .page-concursos__list li a.ceb-m-cta{display:none}
   window.addEventListener('pageshow',function(ev){ if(ev.persisted){busy=false;L.classList.remove('show');} });
 })();
 </script>
+<style>
+#__aviso{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:2147483647;padding:16px}
+#__aviso[hidden]{display:none}
+#__aviso .box{position:relative;background:#fff;color:#222;max-width:420px;width:100%;padding:28px 24px 20px;border-radius:6px;font-family:Arial,sans-serif;box-shadow:0 4px 20px rgba(0,0,0,.3)}
+#__aviso h2{margin:0 0 12px;font-size:18px}
+#__aviso p{margin:0 0 20px;font-size:15px;line-height:1.5}
+#__aviso .x{position:absolute;top:4px;right:8px;width:36px;height:36px;background:none;border:0;font-size:30px;line-height:1;cursor:pointer;color:#555}
+#__aviso .ok{display:block;margin-left:auto;background:#003556;color:#fff;border:0;border-radius:4px;padding:10px 24px;font-size:15px;cursor:pointer}
+</style>
+<div id="__aviso" role="dialog" aria-modal="true" aria-labelledby="__aviso_t" data-testid="aviso-modal">
+  <div class="box">
+    <button type="button" class="x" aria-label="Fechar" data-testid="aviso-modal-close">&times;</button>
+    <h2 id="__aviso_t">Aviso importante</h2>
+    <p>As inscrições para o concurso da Polícia Civil do Estado de Pernambuco encerram <strong>hoje, 16 de dezembro de 2026, às 23h59</strong>.</p>
+    <button type="button" class="ok" data-testid="aviso-modal-ok">OK, entendi</button>
+  </div>
+</div>
+<script>
+(function(){
+  var m=document.getElementById('__aviso');
+  function close(){m.hidden=true;}
+  m.querySelector('.x').addEventListener('click',close);
+  m.querySelector('.ok').addEventListener('click',close);
+  m.addEventListener('click',function(e){if(e.target===m)close();});
+})();
+</script>
 </body></html>
